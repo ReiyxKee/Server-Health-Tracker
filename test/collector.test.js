@@ -73,3 +73,35 @@ test('web accounts: scrypt hashes, sign-in checks, edits validated', async () =>
   assert.throws(() => C.applyEdit({}, { action: 'pin', key: 'unit:../etc' }), /invalid target/);
   assert.deepStrictEqual(C.applyEdit({}, { action: 'pin', key: 'tcp/7001', alias: 'Jelly\u0007fin' }), { aliases: { 'tcp/7001': 'Jellyfin' }, pinned: ['tcp/7001'] });
 });
+
+test('plugin views are cut to the limits; foreign alias keys and unknown blocks dropped', () => {
+  const P = require('../lib/plugins');
+  const big = { type: 'table', columns: Array.from({ length: 14 }, (_, j) => ({ key: `c${j}` })), rows: Array.from({ length: 700 }, () => ({ c0: 'x'.repeat(300), _status: 'evil', _aliasKey: 'unit:nginx' })) };
+  const v = P.sanitizeView('ovpn', 'OpenVPN', { tab: 'Overview', subtabs: Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, title: 't',
+    blocks: i === 0 ? [{ type: 'html', html: '<script>' }, big] : [] })) });
+  assert.strictEqual(v.tab, 'Overview (ovpn)');
+  assert.strictEqual(v.subtabs.length, P.LIMITS.subtabs);
+  const t = v.subtabs[0].blocks[0];
+  assert.strictEqual(v.subtabs[0].blocks.length, 1);
+  assert.strictEqual(t.columns.length, P.LIMITS.columns);
+  assert.strictEqual(t.rows.length, P.LIMITS.rows);
+  assert.strictEqual(t.rows[0].c0.length, P.LIMITS.cell);
+  assert.ok(!t.rows[0]._status && !t.rows[0]._aliasKey);
+});
+
+test('ovpn plugin reads status-version 1, 2 and 3', () => {
+  const o = require('../plugins/ovpn');
+  const v1 = 'OpenVPN CLIENT LIST\nUpdated,2026-12-05 19:00:00\nCommon Name,Real Address,Bytes Received,Bytes Sent,Connected Since\nken,1.2.3.4:5555,1000,2000,2026-12-05 18:00:00\nROUTING TABLE\nVirtual Address,Common Name,Real Address,Last Ref\n10.8.0.6,ken,1.2.3.4:5555,2026-12-05 19:00:00\nGLOBAL STATS\nEND\n';
+  const v2 = 'TITLE,OpenVPN\nTIME,x,1796583600\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address,Virtual IPv6 Address,Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username\nCLIENT_LIST,jack,5.6.7.8:1,10.8.0.7,,300,400,x,1796581800,UNDEF\nEND\n';
+  assert.deepStrictEqual(o.parseStatus(v1).clients.map((c) => [c.cn, c.vip, c.rx]), [['ken', '10.8.0.6', 1000]]);
+  assert.deepStrictEqual(o.parseStatus(v2).clients.map((c) => [c.cn, c.vip, c.tx]), [['jack', '10.8.0.7', 400]]);
+  assert.strictEqual(o.parseStatus(v2.replace(/,/g, '\t')).clients[0].cn, 'jack');
+});
+
+test('sht page arranges the Overview sections', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sht-p-')), 'c.json');
+  sht('--config', file, 'page', 'overview', 'add', 'ovpn:clients', '--at', '2');
+  sht('--config', file, 'page', 'overview', 'remove', 'cores');
+  assert.match(sht('--config', file, 'page', 'overview', 'add', 'bogus'), /unknown section/);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).pages.overview, ['usage', 'ovpn:clients', 'network', 'storage']);
+});

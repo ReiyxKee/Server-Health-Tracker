@@ -208,3 +208,16 @@ dialog pre { margin: 8px 0; }
 table.grid tr.off td { color: var(--ink-2); }
 
 #version { font-weight: 400; text-transform: none; letter-spacing: 0; opacity: .8; }
+
+/* --- plugin tabs (content comes from the plugin, rendered here) --- */
+.subtabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.subtabs [role="tab"] { font: inherit; font-size: 13px; font-weight: 600; color: var(--ink-2); background: none; border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+.subtabs [role="tab"][aria-selected="true"] { color: var(--ink); background: var(--surface); border-color: var(--s1); }
+.subtabs .count { font-weight: 400; color: var(--ink-2); margin-left: 2px; }
+.plugin-body { display: grid; gap: 14px; }
+.plugin-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile.mini { padding: 10px 12px; }
+.tile.mini .big { font-size: 20px; }
+.plugin-text { margin: 0; color: var(--ink-2); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.plugin-text[data-status="warn"], .plugin-text[data-status="crit"] { color: var(--ink); }
+.tabbar [role="tab"] .icon { width: 14px; height: 14px; font-size: 9px; }

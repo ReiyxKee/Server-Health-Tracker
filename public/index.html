@@ -50,7 +50,7 @@
   <main>
     <!-- 1 · Overview -->
     <section class="tabpanel" id="tab-overview" role="tabpanel">
-      <section class="tiles">
+      <section class="tiles" data-section="usage">
         <article class="tile" id="t-cpu">
           <h2>CPU</h2><p class="big"><span class="val">–</span><small>%</small></p>
           <p class="status-line"></p>
@@ -78,7 +78,7 @@
         </article>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-section="network">
         <div class="panel-head">
           <h2>Network</h2>
           <ul class="legend">
@@ -95,7 +95,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-section="storage">
         <h2>Storage &amp; mounts</h2>
         <div class="scroll">
           <table class="grid">
@@ -105,7 +105,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-section="cores">
         <h2>CPU cores</h2>
         <ul class="rows cores" id="cores"></ul>
       </section>

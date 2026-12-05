@@ -3,6 +3,7 @@
 const STATUS_TEXT = { ok: 'Healthy', warn: 'Warning', crit: 'Critical', off: 'Stopped', unknown: 'Unknown' };
 const STATUS_ICON = { ok: '✓', warn: '!', crit: '×', off: '–', unknown: '?' };
 let points = [];
+let lastLayout = '';
 let windowMs = 600000;
 let state = null;
 
@@ -272,6 +273,7 @@ function currentIssues(s) {
     for (const p of sv.ports || []) if (!p.listening && !pinned.has(p.key)) add(p.status, 'port', `${p.alias || p.name || 'port'} ${p.port}/${p.proto} stopped listening`);
     for (const f of sv.failed || []) add('warn', 'failed unit', `${f.alias ? `${f.alias} (${f.name})` : f.name} failed${f.description ? ` — ${f.description}` : ''}`);
   }
+  for (const p of Object.values(s.plugins || {})) for (const i of p.issues || []) add(i.level, p.title || p.name, i.text);
   return out.sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1));
 }
 
@@ -375,20 +377,133 @@ document.addEventListener('click', (e) => {
 });
 api('/api/session', null, 'GET').then((r) => { hasAccounts = r.accounts; setUnlocked(r.user); }).catch(() => setUnlocked(null));
 
+// ---------- plugin tabs: one tab per plugin, the plugin's sub-tabs and blocks inside ----------
+const pluginSub = {};                 // plugin -> selected sub-tab id
+const pluginSorts = {};               // "plugin/sub/block" -> { key, dir }
+function fmtPluginCell(v, type) {
+  if (v == null || v === '') return '<span class="muted">—</span>';
+  if (Array.isArray(v)) return v.length ? v.map(esc).join(', ') : '<span class="muted">—</span>';
+  switch (type) {
+    case 'bytes': return bytes(v);
+    case 'rate': return rate(v);
+    case 'ago': return esc(ago(v));
+    case 'time': return esc(new Date(v).toLocaleString());
+    case 'num': return esc(Number(v).toLocaleString());
+    default: return esc(v);
+  }
+}
+function renderBlock(name, subId, b, i) {
+  if (b.type === 'text') return `<p class="plugin-text" ${b.status ? `data-status="${b.status}"` : ''}>${esc(b.text)}</p>`;
+  if (b.type === 'stats') {
+    return `<div class="plugin-stats">${b.items.map((it) => `<div class="tile mini"><h2>${esc(it.label)}</h2><p class="big">${it.status ? badge(it.status) + ' ' : ''}${fmtPluginCell(it.value)}</p></div>`).join('')}</div>`;
+  }
+  if (b.type === 'list') {
+    const items = b.items.length ? b.items.map((it) => `<li class="alert-row">${it.time ? `<time>${esc(new Date(it.time).toLocaleTimeString())}</time>` : ''}${it.status ? badge(it.status) : ''}<span>${esc(it.text)}</span></li>`).join('')
+      : `<li class="sub">${esc(b.empty || 'Nothing yet.')}</li>`;
+    return `${b.title ? `<h2>${esc(b.title)}</h2>` : ''}<ul class="rows compact">${items}</ul>${b.more ? `<p class="sub">+${b.more} more</p>` : ''}`;
+  }
+  if (b.type === 'table') {
+    const sk = `${name}/${subId}/${i}`;
+    const st = pluginSorts[sk];
+    let rows = [...b.rows];
+    if (st) rows.sort((x, y) => cmp(Array.isArray(x[st.key]) ? x[st.key].join(',') : x[st.key], Array.isArray(y[st.key]) ? y[st.key].join(',') : y[st.key]) * st.dir);
+    const head = b.columns.map((c) => `<th class="${c.right ? 'num' : ''}" data-psort="${esc(c.key)}" data-pk="${esc(sk)}" ${st && st.key === c.key ? `aria-sort="${st.dir > 0 ? 'ascending' : 'descending'}"` : ''}>${esc(c.label)}</th>`).join('');
+    const body = rows.length ? rows.map((r) => `<tr>${b.columns.map((c, ci) => `<td class="${c.right ? 'num' : ''}">${ci === 0 && r._status ? badge(r._status) + ' ' : ''}${ci === 0 && r._aliasKey ? aliasButton(r._aliasKey, r._alias) : ''}${ci === 0 && r._alias ? `<span class="alias">${fmtPluginCell(r[c.key], c.type)}</span>` : fmtPluginCell(r[c.key], c.type)}</td>`).join('')}</tr>`).join('')
+      : `<tr><td colspan="${b.columns.length}" class="sub">${esc(b.empty || 'No rows.')}</td></tr>`;
+    return `${b.title ? `<h2>${esc(b.title)}</h2>` : ''}<div class="scroll"><table class="grid"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${b.more ? `<p class="sub">+${b.more} more rows</p>` : ''}`;
+  }
+  return '';
+}
+function aliasButton(key, alias) {
+  return `<button class="edit-btn" type="button" data-act="alias" data-key="${esc(key)}" data-alias="${esc(alias || '')}" title="Rename (alias)">✎</button>`;
+}
+// Default pages show the sections the user configured (sht page overview ...), in that order.
+// Plugins can only offer sections; they appear here only when listed in the config.
+function renderPage(page = 'overview') {
+  const panel = $(`#tab-${page}`);
+  if (!panel || !state) return;
+  const list = state.pages?.[page] || [...panel.querySelectorAll('[data-section]')].filter((e) => !e.dataset.plugin).map((e) => e.dataset.section);
+  for (const el of panel.querySelectorAll('[data-section]')) {
+    if (!list.includes(el.dataset.section)) { if (el.dataset.plugin) el.remove(); else el.hidden = true; }
+  }
+  for (const id of list) {
+    let el = [...panel.querySelectorAll("[data-section]")].find((e) => e.dataset.section === id);
+    const [pn, sid] = id.includes(':') ? id.split(':') : [];
+    if (pn) {
+      const sec = state.plugins?.[pn]?.view?.sections?.[sid];
+      if (!sec) { el?.remove(); continue; }
+      if (!el) { el = document.createElement('section'); el.className = 'panel'; el.dataset.section = id; el.dataset.plugin = pn; }
+      el.innerHTML = `<h2>${esc(sec.title)} <small class="sub">${esc(state.plugins[pn].title)}</small></h2><div class="plugin-body">${sec.blocks.map((b, i) => renderBlock(pn, `section-${sid}`, b, i)).join('')}</div>`;
+    }
+    if (!el) continue;
+    el.hidden = false;
+    panel.appendChild(el); // appending in list order = the configured order
+  }
+  if (currentTab === page) drawCharts();
+}
+
+function renderPlugins() {
+  const plugins = state?.plugins || {};
+  const names = Object.keys(plugins).filter((n) => plugins[n].view);
+  // tab buttons + panels (created once, kept in sync)
+  for (const n of names) {
+    const id = `plugin-${n}`;
+    if (!$(`[data-tab="${id}"]`)) {
+      const btn = document.createElement('button');
+      btn.setAttribute('role', 'tab'); btn.dataset.tab = id; btn.dataset.plugin = n;
+      $('.tabbar').insertBefore(btn, $('.tabbar .spacer'));
+      const panel = document.createElement('section');
+      panel.className = 'tabpanel'; panel.id = `tab-${id}`; panel.setAttribute('role', 'tabpanel'); panel.hidden = true;
+      panel.innerHTML = '<nav class="subtabs" role="tablist"></nav><div class="plugin-body panel"></div>';
+      $('main').appendChild(panel);
+    }
+  }
+  for (const b of [...document.querySelectorAll('[data-plugin]')]) {
+    if (!names.includes(b.dataset.plugin)) { $(`#tab-${b.dataset.tab}`)?.remove(); b.remove(); }
+  }
+  TABS = [...CORE_TABS, ...names.map((n) => `plugin-${n}`)];
+  for (const n of names) {
+    const p = plugins[n];
+    const v = p.view;
+    const issues = p.issues || [];
+    const worst = issues.some((i) => i.level === 'crit') ? 'crit' : issues.length ? 'warn' : '';
+    $(`[data-tab="plugin-${n}"]`).innerHTML = `${esc(v.tab)}${worst ? ` <span class="icon" data-status="${worst}">${STATUS_ICON[worst]}</span>` : ''}`;
+    const panel = $(`#tab-plugin-${n}`);
+    if (!v.subtabs.some((t) => t.id === pluginSub[n])) pluginSub[n] = v.subtabs[0]?.id;
+    $('.subtabs', panel).innerHTML = v.subtabs.map((t) => `<button role="tab" data-sub="${esc(t.id)}" data-plugin-sub="${esc(n)}" aria-selected="${t.id === pluginSub[n]}">${esc(t.title)}${t.badge ? ` <span class="count">${esc(t.badge)}</span>` : ''}</button>`).join('');
+    const sub = v.subtabs.find((t) => t.id === pluginSub[n]);
+    const notes = issues.map((i) => `<p class="plugin-text" data-status="${i.level}">${badge(i.level)} ${esc(i.text)}</p>`).join('');
+    $('.plugin-body', panel).innerHTML = notes + (sub ? sub.blocks.map((b, i) => renderBlock(n, sub.id, b, i)).join('') : '<p class="sub">No content.</p>');
+  }
+  if (pendingTab && TABS.includes(pendingTab)) { const t = pendingTab; pendingTab = null; showTab(t); }
+}
+document.addEventListener('click', (e) => {
+  const sb = e.target.closest('[data-plugin-sub]');
+  if (sb) { pluginSub[sb.dataset.pluginSub] = sb.dataset.sub; renderPlugins(); return; }
+  const th = e.target.closest('th[data-psort]');
+  if (th) {
+    const k = th.dataset.pk, key = th.dataset.psort, st = pluginSorts[k];
+    pluginSorts[k] = st && st.key === key ? { key, dir: -st.dir } : { key, dir: 1 };
+    renderPlugins();
+  }
+});
+
 // ---------- tabs (state kept in the URL hash, e.g. #ports) ----------
-const TABS = ['overview', 'ports', 'services', 'alerts'];
+const CORE_TABS = ['overview', 'ports', 'services', 'alerts'];
+let TABS = [...CORE_TABS];
 let currentTab = 'overview';
+let pendingTab = null; // a #plugin-x link opened before the plugin's tab exists
 function showTab(name) {
-  if (!TABS.includes(name)) name = 'overview';
+  if (!TABS.includes(name)) { if (String(name).startsWith('plugin-')) pendingTab = name; name = 'overview'; }
   currentTab = name;
-  document.querySelectorAll('[role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  document.querySelectorAll('.tabbar [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
   for (const t of TABS) $(`#tab-${t}`).hidden = t !== name;
   if (location.hash.slice(1) !== name) window.history.replaceState(null, '', `#${name}`);
   if (name === 'overview') drawCharts(); // charts can't measure while hidden
   if (name === 'alerts') { seenAlerts = alerts.length; }
   if (state) renderAlerts();
 }
-document.querySelectorAll('[role="tab"]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+$('.tabbar').addEventListener('click', (e) => { const b = e.target.closest('[role="tab"]'); if (b) showTab(b.dataset.tab); });
 $('#notify').addEventListener('click', () => showTab('alerts'));
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 document.addEventListener('keydown', (e) => {
@@ -408,7 +523,7 @@ function connect() {
     windowMs = Math.max(60000, (d.history.length ? d.history.length : 1) * d.sampleMs, 300 * d.sampleMs);
     alerts.length = 0; alerts.push(...d.alerts);
     seenAlerts = alerts.length; // only changes after the page opened count as new
-    renderFast(state); renderDisks(state.disks); renderServices(); drawCharts();
+    renderFast(state); renderDisks(state.disks); renderServices(); renderPlugins(); renderPage(); drawCharts();
   });
   es.addEventListener('sample', (e) => {
     const d = JSON.parse(e.data);
@@ -416,10 +531,12 @@ function connect() {
     points.push(d.point);
     const cutoff = d.point.t - windowMs;
     while (points.length && points[0].t < cutoff) points.shift();
-    renderFast(state); if (currentTab === 'overview') drawCharts(); renderServicesTable(); renderAlerts();
+    const layout = JSON.stringify(d.state.pages || {});
+    renderFast(state); if (layout !== lastLayout) { lastLayout = layout; renderPage(); } if (currentTab === 'overview') drawCharts(); renderServicesTable(); renderAlerts();
   });
   es.addEventListener('disks', (e) => { state.disks = JSON.parse(e.data); renderDisks(state.disks); renderAlerts(); });
   es.addEventListener('services', (e) => { state.services = JSON.parse(e.data); renderServices(); });
+  es.addEventListener('plugins', (e) => { state.plugins = JSON.parse(e.data); renderPlugins(); renderPage(); renderAlerts(); });
   es.addEventListener('alert', (e) => { alerts.push(JSON.parse(e.data)); renderAlerts(); });
   es.onerror = () => {
     const pill = $('#overall');
