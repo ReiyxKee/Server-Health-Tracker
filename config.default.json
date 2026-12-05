@@ -9,6 +9,7 @@
   "serviceUsage": true,
   "serviceUsageMs": 5000,
   "expectedMounts": ["/"],
+  "pages": { "overview": ["usage", "network", "storage", "cores"] },
   "aliases": {},
   "pinned": [],
   "ignorePorts": [],

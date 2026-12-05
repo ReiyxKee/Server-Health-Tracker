@@ -173,6 +173,94 @@ CLI uses, so `sht`, alerts and every browser see them immediately.
 - The `sht` command itself never asks for these passwords. In the terminal, Linux
   permissions (sudo) decide who may change things.
 
+## Plugins
+
+A plugin adds **one tab** to the terminal UI and the web dashboard. Everything
+inside that tab (its sub-tabs and their content) belongs to the plugin. sht
+only provides the tab and renders what the plugin describes.
+
+```sh
+sht plugin list                 # installed plugins and whether they're enabled
+sht plugin enable ovpn          # runs its setup (sudo), then adds its tab
+sht plugin setup ovpn           # change its settings later
+sht plugin scan ovpn            # look at this machine (only when you ask)
+sht plugin show ovpn            # its tab, printed in the terminal
+sht plugin disable ovpn
+```
+
+`sht install` asks whether to enable each plugin (`--plugins ovpn` to enable
+without asking, `--no-plugins` to skip).
+
+### Default pages: you decide the sections
+
+Plugins can't change sht's default pages. They can only **offer** sections,
+and you choose what a page shows:
+
+```sh
+sht page overview                           # current sections + available ones
+sht page overview add ovpn:clients --at 2   # put the VPN card second
+sht page overview remove cores
+sht page overview reset
+```
+
+### Writing a plugin
+
+A plugin is a folder `plugins/<name>/` with an `index.js`. The full contract is
+documented at the top of [`lib/plugins.js`](lib/plugins.js):
+
+- `name`, `title`, `description`, `defaults`, `intervalMs`
+- `setup(ctx)`: optional, interactive, runs as root; returns the settings to save.
+- `scan()`: optional; looks at the machine only when the user asks.
+- `create(api)` returns:
+  - `collect()`: gathers data inside the daemon.
+  - `issues(data)`: warnings and errors for the notification button.
+  - `view(data)`: the tab's content.
+  - `stop()`: optional cleanup.
+- `view(data)` returns `{ tab, subtabs: [{ id, title, badge, blocks }], sections }`
+  built from four block types: `stats`, `table`, `list`, `text`. Content is
+  data only, so plugins never ship HTML or scripts.
+
+sht enforces limits so no plugin can clutter the UI:
+
+| Limit | Value |
+|---|---|
+| Enabled plugins | 5 |
+| Sub-tabs per plugin | 6 |
+| Blocks per sub-tab | 6 |
+| Table columns / rows | 10 / 500 |
+| Cell text | 200 characters |
+| Issues per plugin | 10 |
+| Content per update | 256 KB |
+| Collect interval | at least 2 s |
+| Offered page sections | 4 per plugin |
+
+A plugin that throws shows up as a warning and never takes sht down.
+
+### OpenVPN plugin (`ovpn`)
+
+Adds a **VPN** tab with four sub-tabs:
+
+- **Clients**: who is connected: certificate or alias, VPN IP, where they connect
+  from, how long they've been on, live traffic, and which of your services they use.
+- **Ports**: per service, which clients are using it right now.
+- **Servers**: each watched server, its unit, port and status data.
+- **Activity**: joins and leaves.
+
+Setup asks for each server's name, **port**, protocol, status file and systemd
+unit, pre-filled with the standard OpenVPN values (or your scan results, if you
+asked for a scan).
+
+- **Status data:** if OpenVPN isn't writing status data, setup can add
+  `status … 10` / `status-version 2` to the server config (it keeps a backup)
+  and restart the unit.
+- **Read access:** OpenVPN writes that file root-only, so setup can give the sht
+  service read access to that one file (an ACL), re-applied after OpenVPN
+  restarts.
+- **Renaming clients:** `sht alias ovpn:<certificate> "Ken's PC"`, or ✎ in the
+  web when signed in.
+- **Alerts:** the plugin warns only when a server is down or its status data is
+  missing or stale.
+
 ## API
 
 | Endpoint | |
