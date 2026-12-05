@@ -72,8 +72,8 @@ Changing the port moves them and `sht uninstall` removes them. Only UFW is manag
  ! 2   1 Overview  2 Ports  3 Services  4 Alerts  5 Processes     myhost ● warning · service 10.8.0.1:7002 · 9:05:31 AM
 ─ Services  40 running · 0 failed · 6.1% CPU in services ────────────────────────────────────────────────
     NAME / ALIAS              CPU%  MEMORY↓ UNIT                         STATE        DESCRIPTION
-▲✓  Nextcloud database          1.3     200M snap.nextcloud.mysql         running      Service for snap …
- ✓  Jellyfin server             9.8     1.1G docker:jellyfin (container)  running      Docker container …
+▲✓  Database                    1.3     200M postgresql                   running      PostgreSQL RDBMS
+ ✓  Media server                9.8     1.1G docker:jellyfin (container)  running      Docker container …
  ✓  pm2 apps                    2.2     123M pm2-reiyx                    running      PM2 process manager
 ```
 
