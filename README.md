@@ -46,6 +46,7 @@ sudo "$(which node)" "$(which sht)" install --host 10.8.0.1 --port 7002 --allow-
 | `--allow-from CIDR` | add a UFW rule for that source (repeatable). If omitted and UFW is active, you are asked |
 | `--no-firewall` | never touch the firewall |
 | `--cli-only` | only install the `sht` command, no service |
+| `--no-user` | don't ask for a web login on first install (add one later with `sht user add`) |
 | `--config FILE` | install FILE as `/etc/sht/config.json` |
 
 The installer copies the app **and the node binary** to `/opt/sht`, so the
@@ -109,6 +110,7 @@ Anything that needs root re-runs itself through `sudo`.
 | `set <key> <value>` / `unset <key>` | any setting, e.g. `set thresholds.disk 80,90` |
 | `mount add\|remove <path>` | mounts that must be present |
 | `install` `uninstall` `start` `stop` `restart` `enable` `disable` `logs` | service control |
+| `check-update` / `update` | compare with npm; update the command **and** the service, which restarts it (`--experimental`/`--stable`) |
 | `config` | file in use and merged values |
 
 **Targets:** `7001` (tcp), `6969/udp`, `unit:nginx`, `proc:jellyfin`, or a bare
@@ -152,13 +154,14 @@ Viewing the dashboard needs no sign-in. **Changing** pins and aliases needs an
 account:
 
 ```sh
-sht user add reiyx        # asks for a password (min. 8 characters); sudo when installed
+sht user add reiyx        # asks for a password; sudo when installed
 sht user list
 sht user passwd reiyx     # change the password, which also signs that user out everywhere
 sht user remove reiyx     # remove the account and end its sessions
 ```
 
-In the dashboard, click **🔒 Sign in to edit**. Each row in Ports and Services
+The first `sht install` asks for one (username defaults to the user who ran
+sudo), so usually you already have it. In the dashboard, click **🔒 Sign in to edit**. Each row in Ports and Services
 then has 📌 (pin/unpin) and ✎ (rename). Edits go into the same config file the
 CLI uses, so `sht`, alerts and every browser see them immediately.
 

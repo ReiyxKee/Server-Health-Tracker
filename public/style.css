@@ -206,3 +206,5 @@ dialog pre { margin: 8px 0; }
 
 /* unpinned port that stopped: information, not a warning */
 table.grid tr.off td { color: var(--ink-2); }
+
+#version { font-weight: 400; text-transform: none; letter-spacing: 0; opacity: .8; }

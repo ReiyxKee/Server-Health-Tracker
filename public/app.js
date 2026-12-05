@@ -98,6 +98,7 @@ function drawCharts() {
 function renderFast(s) {
   document.title = `${STATUS_ICON[s.status]} ${s.host} · Server Health Tracker`;
   $('#host').textContent = s.host;
+  if (s.version) $('#version').textContent = `v${s.version}`;
   $('#platform').textContent = `${s.platform} · ${s.cpu.model || ''}`;
   const pill = $('#overall');
   pill.dataset.status = s.status;
