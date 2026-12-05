@@ -203,3 +203,6 @@ dialog pre { margin: 8px 0; }
 .dialog-actions .primary { background: var(--s1); border-color: var(--s1); color: #fff; }
 .error { color: var(--crit); }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 20; background: var(--ink); color: var(--page); padding: 8px 14px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+
+/* unpinned port that stopped: information, not a warning */
+table.grid tr.off td { color: var(--ink-2); }

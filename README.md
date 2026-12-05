@@ -139,8 +139,10 @@ The daemon watches its config file, so aliases, pins, poll rate, thresholds,
 }
 ```
 
-- Every listening port is detected automatically. A port that was listening and
-  disappears is flagged `stopped listening`. A pinned port that is down is critical.
+- Every listening port is detected automatically. Only **pinned** items alert: a
+  pinned port that stops listening is critical. Any other port that stops is just
+  shown as "stopped" (grey, not a warning) and drops off the list after an hour,
+  so turning a service off on purpose doesn't raise anything.
 - `thresholds` are `[warn, crit]` in %, except temp (°C) and load (per core, 5-minute average).
 - `expectedMounts` are critical when not mounted.
 

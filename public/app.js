@@ -1,7 +1,7 @@
 'use strict';
 // Subscribes once to the daemon's event stream; never polls.
-const STATUS_TEXT = { ok: 'Healthy', warn: 'Warning', crit: 'Critical', unknown: 'Unknown' };
-const STATUS_ICON = { ok: '✓', warn: '!', crit: '×', unknown: '?' };
+const STATUS_TEXT = { ok: 'Healthy', warn: 'Warning', crit: 'Critical', off: 'Stopped', unknown: 'Unknown' };
+const STATUS_ICON = { ok: '✓', warn: '!', crit: '×', off: '–', unknown: '?' };
 let points = [];
 let windowMs = 600000;
 let state = null;
@@ -19,6 +19,7 @@ const duration = (s) => {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
 };
+const ago = (t) => { if (!t) return ''; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`; };
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const badge = (s) => `<span class="icon" data-status="${s}" aria-hidden="true">${STATUS_ICON[s]}</span>`;
 const statusCell = (s, text) => `<span class="st" data-status="${s}">${badge(s)}${esc(text ?? STATUS_TEXT[s])}</span>`;
@@ -144,7 +145,7 @@ function renderIfaces(n) {
 // ---------- sortable tables (sorting is done here in the browser) ----------
 const sorts = { ports: { key: 'port', dir: 1 }, services: { key: 'cpu', dir: -1 } };
 const ASC_FIRST = new Set(['port', 'name', 'process', 'unit', 'bind', 'description', 'status']);
-const RANK = { crit: 0, warn: 1, ok: 2 };
+const RANK = { crit: 0, warn: 1, ok: 2, off: 3 };
 function cmp(a, b) {
   if (typeof a === 'string' || typeof b === 'string') return String(a ?? '').localeCompare(String(b ?? ''));
   return (a ?? -1) - (b ?? -1);
@@ -188,8 +189,8 @@ function renderPorts() {
   $('#ports').innerHTML = rows.map((p) => {
     const o = p.owner;
     const proc = o ? `${esc(o.comm)} <span class="muted">${o.pid}</span>${o.container ? ` <span class="muted">→ ${esc(o.container)}</span>` : ''}` : '<span class="muted">—</span>';
-    return `<tr class="${p.listening ? '' : 'gone'} ${order.has(p.key) ? 'pinned' : ''}">
-      <td>${statusCell(p.status, p.listening ? 'listening' : 'stopped')}</td>
+    return `<tr class="${p.listening ? '' : p.status === 'crit' ? 'gone' : 'off'} ${order.has(p.key) ? 'pinned' : ''}">
+      <td>${statusCell(p.status, p.listening ? 'listening' : p.status === 'crit' ? 'down (pinned)' : `stopped ${ago(p.goneAt)}`)}</td>
       <td class="num">${p.port}<span class="muted">/${p.proto}</span></td>
       <td>${editButtons(p.key, order.has(p.key), p.alias)}${order.has(p.key) ? '📌 ' : ''}${p.alias ? `<span class="alias">${esc(p.alias)}</span>` : esc(p.name || '—')}${p.guessed ? ' <span class="muted">(guess)</span>' : ''}</td>
       <td>${proc}</td>
@@ -253,7 +254,7 @@ const fmtPct = (v) => `${Number(v).toFixed(1)}%`;
 function currentIssues(s) {
   if (!s) return [];
   const out = [];
-  const add = (level, area, text) => { if (level !== 'ok') out.push({ level, area, text }); };
+  const add = (level, area, text) => { if (level === 'warn' || level === 'crit') out.push({ level, area, text }); };
   add(s.cpu.status, 'cpu', `CPU at ${fmtPct(s.cpu.usage)}`);
   add(s.memory.status, 'memory', `Memory at ${fmtPct(s.memory.percent)}`);
   add(s.memory.swap.status, 'swap', `Swap at ${fmtPct(s.memory.swap.percent)}`);
