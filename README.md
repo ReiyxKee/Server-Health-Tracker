@@ -185,8 +185,8 @@ CLI uses, so `sht`, alerts and every browser see them immediately.
 ## Development
 
 ```sh
-node bin/sht.js serve --config reigen.config.json   # dev daemon (config not published)
-node bin/sht.js --config reigen.config.json         # UI against it
+node bin/sht.js serve --config config.sample.json   # dev daemon with the sample config
+node bin/sht.js --config config.sample.json         # UI against it
 npm test
 npm pack --dry-run
 ```

@@ -1,0 +1,31 @@
+{
+  "host": "127.0.0.1",
+  "port": 7002,
+  "web": true,
+  "sampleMs": 2000,
+  "expectedMounts": ["/", "/mnt/data"],
+  "aliases": {
+    "tcp/22": "SSH",
+    "tcp/80": "Web server",
+    "tcp/443": "Web server (TLS)",
+    "tcp/5432": "PostgreSQL",
+    "tcp/8080": "My web app",
+    "udp/51820": "WireGuard VPN",
+    "unit:docker": "Docker",
+    "unit:nginx": "Web server",
+    "proc:node": "Node.js app"
+  },
+  "pinned": [
+    "tcp/22",
+    "tcp/80",
+    "tcp/8080",
+    "unit:docker"
+  ],
+  "ignorePorts": [631],
+  "thresholds": {
+    "cpu": [80, 95],
+    "memory": [85, 95],
+    "disk": [85, 95],
+    "temp": [80, 95]
+  }
+}

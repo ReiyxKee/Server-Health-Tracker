@@ -15,8 +15,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "dev": "node bin/sht.js serve --config reigen.config.json",
-    "ui": "node bin/sht.js --config reigen.config.json",
+    "dev": "node bin/sht.js serve --config config.sample.json",
+    "ui": "node bin/sht.js --config config.sample.json",
     "status": "node bin/sht.js status",
     "test": "node --test"
   },
