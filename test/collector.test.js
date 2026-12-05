@@ -105,3 +105,13 @@ test('sht page arranges the Overview sections', () => {
   assert.match(sht('--config', file, 'page', 'overview', 'add', 'bogus'), /unknown section/);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).pages.overview, ['usage', 'ovpn:clients', 'network', 'storage']);
 });
+
+test('ovpn hook lines are added as one block and removed exactly', () => {
+  const o = require('../plugins/ovpn');
+  const conf = 'port 1194\nproto udp\nlearn-address /usr/local/sbin/x\nstatus /run/openvpn/server.status 2\n';
+  const hooked = o.withHook(conf);
+  assert.match(hooked, /client-connect \/usr\/local\/libexec\/sht-ovpn-hook/);
+  assert.match(hooked, /learn-address \/usr\/local\/sbin\/x/);
+  assert.strictEqual(o.withoutHook(hooked), conf);
+  assert.ok(!o.withHook(`${conf}script-security 3\n`).endsWith('script-security 2\nclient-connect /usr/local/libexec/sht-ovpn-hook\nclient-disconnect /usr/local/libexec/sht-ovpn-hook\n') || false);
+});

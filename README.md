@@ -258,6 +258,14 @@ asked for a scan).
   restarts.
 - **Renaming clients:** `sht alias ovpn:<certificate> "Ken's PC"`, or ✎ in the
   web when signed in.
+- **Instant joins and leaves:** setup can add `client-connect`/`client-disconnect`
+  to the server config, pointing at a tiny hook (`/usr/local/libexec/sht-ovpn-hook`).
+  On every connect or disconnect, OpenVPN runs the hook, which appends one line to
+  `/run/sht/ovpn-events` and always exits 0, so it can never block a client. sht
+  watches that file and updates the VPN tab within a fraction of a second, including
+  session totals when someone leaves. Traffic numbers still come from the status file
+  (`status <file> 2`). `sht plugin disable ovpn` removes the hook lines again (with a
+  backup) and restores the config exactly.
 - **Alerts:** the plugin warns only when a server is down or its status data is
   missing or stale.
 

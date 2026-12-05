@@ -10,6 +10,10 @@ const { hexAddr } = require('../../lib/ports');
 const CONF_DIRS = [['/etc/openvpn', 'openvpn@'], ['/etc/openvpn/server', 'openvpn-server@']];
 const MAX_EVENTS = 100;
 // Standard OpenVPN values (Debian/Ubuntu openvpn@server), used as defaults when nothing else is set.
+const HOOK = '/usr/local/libexec/sht-ovpn-hook';   // installed by setup; outside /opt/sht on purpose
+const EVENTS = '/run/sht/ovpn-events';             // the hook appends here, the plugin watches it
+const HOOK_MARK = '# sht: instant connect/disconnect events (hook always exits 0)';
+const STATUS_EVERY = 2; // seconds between OpenVPN status writes that setup recommends
 const STANDARD = { name: 'server', port: 1194, proto: 'udp', status: '/run/openvpn/server.status', unit: 'openvpn@server', config: '/etc/openvpn/server.conf' };
 
 // ---------- discovery (detect / setup) ----------
@@ -165,7 +169,7 @@ async function askServer(ask, log, d) {
   const status = await ask('    status file (OpenVPN "status" output)', d.status || `/run/openvpn/${name}.status`);
   const unit = (await ask('    systemd unit, or "-" for none (then sht checks the port instead)', d.unit || `openvpn@${name}`)).trim();
   const config = unit.startsWith('openvpn@') ? (d.config || `/etc/openvpn/${unit.slice(8)}.conf`) : (d.config || '');
-  return { name, port, proto, status, unit: unit === '-' ? '' : unit, config: fs.existsSync(config) ? config : '' };
+  return { name, port, proto, status, unit: unit === '-' ? '' : unit, config: fs.existsSync(config) ? config : '', hooks: !!d.hooks };
 }
 
 // The sht service runs as user "sht"; OpenVPN writes its status file root-only (0600).
@@ -195,22 +199,88 @@ ExecStartPost=-/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -e "${q}" ] && ex
 async function fixStatus(ask, log, s) {
   let st = null;
   try { st = fs.statSync(s.status); } catch { /* missing */ }
-  if (st && Date.now() - st.mtimeMs < 5 * 60 * 1000) { log(`    status data OK (${s.status})`); await grantRead(ask, log, s); return; }
-  log(`    no fresh status data at ${s.status}`);
-  if (!s.config || !s.unit) { log('    point OpenVPN at it with: status <file> 10 and status-version 2 in its config'); return; }
-  log(`    sht can set "status ${s.status} 10" + "status-version 2" in ${s.config} and restart ${s.unit}.`);
+  const conf = s.config ? readConf(s.config) || '' : '';
+  const line = conf.match(/^\s*status\s+(\S+)(?:\s+(\d+))?\s*$/m);
+  const every = line && path.resolve(path.dirname(s.config), line[1]) === s.status ? Number(line[2] || 60) : null;
+  const fresh = st && Date.now() - st.mtimeMs < 5 * 60 * 1000;
+  if (fresh && (every == null || every <= STATUS_EVERY)) { log(`    status data OK (${s.status})`); await grantRead(ask, log, s); return; }
+  if (fresh) log(`    status data OK, but OpenVPN writes it only every ${every} s (joins/leaves show up that late)`);
+  else log(`    no fresh status data at ${s.status}`);
+  if (!s.config || !s.unit) { log(`    point OpenVPN at it with: status <file> ${STATUS_EVERY} and status-version 2 in its config`); return; }
+  log(`    sht can set "status ${s.status} ${STATUS_EVERY}" + "status-version 2" in ${s.config} and restart ${s.unit}.`);
   log('    Restarting briefly disconnects VPN clients; an SSH session over this VPN drops for a few seconds.');
-  if (!/^y/i.test(await ask(`    edit ${s.config} (a backup is kept) and restart ${s.unit} now? y/N`, 'N'))) { log('    skipped; sht warns until status data appears'); return; }
+  if (!/^y/i.test(await ask(`    edit ${s.config} (a backup is kept) and restart ${s.unit} now? y/N`, 'N'))) { log(fresh ? '    skipped; kept as it is' : '    skipped; sht warns until status data appears'); if (fresh) await grantRead(ask, log, s); return; }
   const text = fs.readFileSync(s.config, 'utf8');
   fs.copyFileSync(s.config, `${s.config}.bak.${stamp()}`);
-  let next = text.replace(/^(\s*)status\s+.*$/m, `$1status ${s.status} 10`);
-  if (next === text && !/^\s*status\s/m.test(text)) next = `${text.replace(/\n?$/, '\n')}status ${s.status} 10\n`;
+  let next = text.replace(/^(\s*)status\s+.*$/m, `$1status ${s.status} ${STATUS_EVERY}`);
+  if (next === text && !/^\s*status\s/m.test(text)) next = `${text.replace(/\n?$/, '\n')}status ${s.status} ${STATUS_EVERY}\n`;
   next = /^\s*status-version\b/m.test(next) ? next.replace(/^(\s*)status-version\s+.*$/m, '$1status-version 2') : next.replace(/^(\s*status\s+.*)$/m, '$1\nstatus-version 2');
   fs.writeFileSync(s.config, next);
   execFileSync('systemctl', ['restart', '--no-block', s.unit]); // returns at once; survives our SSH session dropping
   log(`    ${s.config} updated, ${s.unit} restarting`);
   for (let i = 0; i < 15 && !fs.existsSync(s.status); i++) await new Promise((r) => setTimeout(r, 1000));
   await grantRead(ask, log, s);
+}
+
+// Pure text edits of an OpenVPN config (tested on copies).
+function withHook(text) {
+  // everything sht adds sits in one block under its marker, so it can be removed exactly
+  const block = [HOOK_MARK, ...(/^\s*script-security\s+[23]/m.test(text) ? [] : ['script-security 2']), `client-connect ${HOOK}`, `client-disconnect ${HOOK}`];
+  return `${text.replace(/\n?$/, '\n')}${block.join('\n')}\n`;
+}
+function withoutHook(text) {
+  const lines = text.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] === HOOK_MARK) { if (lines[i + 1] === 'script-security 2') i++; continue; }
+    if (lines[i].includes(HOOK)) continue;
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
+// OpenVPN tells sht about connects/disconnects through client-connect/client-disconnect.
+async function setupHooks(ask, log, s) {
+  if (!s.config || !s.unit) return false;
+  const text = readConf(s.config) || '';
+  if (text.includes(HOOK)) { log('    instant events: already set up'); installHook(); return true; }
+  const other = text.match(/^\s*client-(connect|disconnect)\s+(.+)$/m);
+  if (other) { log(`    instant events: skipped, ${s.config} already runs its own client-${other[1]} script (${other[2].trim()})`); return false; }
+  log('    Instant join/leave: OpenVPN runs a tiny sht hook on each connect/disconnect');
+  log(`    (${HOOK}; it only writes one line for sht and always exits 0, so it can never block a client).`);
+  log(`    This adds client-connect/client-disconnect to ${s.config} and restarts ${s.unit}.`);
+  if (!/^y/i.test(await ask('    set up instant events? Y/n', 'Y'))) { log('    skipped; joins/leaves come from the status file instead'); return false; }
+  installHook();
+  fs.copyFileSync(s.config, `${s.config}.bak.${stamp()}`);
+  fs.writeFileSync(s.config, withHook(text));
+  execFileSync('systemctl', ['restart', '--no-block', s.unit]);
+  log(`    ${s.config} updated, ${s.unit} restarting`);
+  return true;
+}
+function installHook() {
+  fs.mkdirSync(path.dirname(HOOK), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'hook.sh'), `${HOOK}.new`);
+  fs.chmodSync(`${HOOK}.new`, 0o755);
+  fs.renameSync(`${HOOK}.new`, HOOK);
+}
+
+// `sht plugin disable ovpn`: undo the OpenVPN changes setup made.
+async function teardown({ ask, log, current = {} }) {
+  for (const s of current.servers || []) {
+    const text = s.config ? readConf(s.config) : null;
+    if (!text || !text.includes(HOOK)) continue;
+    if (!/^y/i.test(await ask(`  remove sht's connect/disconnect hook from ${s.config} and restart ${s.unit || 'OpenVPN'}? Y/n`, 'Y'))) continue;
+    fs.copyFileSync(s.config, `${s.config}.bak.${stamp()}`);
+    fs.writeFileSync(s.config, withoutHook(text));
+    if (s.unit) execFileSync('systemctl', ['restart', '--no-block', s.unit]);
+    log(`  removed from ${s.config}`);
+  }
+  const still = (current.servers || []).some((s) => (readConf(s.config) || '').includes(HOOK));
+  if (!still) fs.rmSync(HOOK, { force: true });
+  for (const s of current.servers || []) {
+    if (s.unit) fs.rmSync(`/etc/systemd/system/${s.unit}.service.d/sht-status-read.conf`, { force: true });
+  }
+  try { execFileSync('systemctl', ['daemon-reload']); } catch { /* ignore */ }
 }
 
 async function setup({ ask, log, current = {} }) {
@@ -235,11 +305,13 @@ async function setup({ ask, log, current = {} }) {
     if (found.length && merged.status && !fs.existsSync(merged.status) && (merged.unit || '').startsWith('openvpn@')) merged.status = `/run/openvpn/${merged.name}.status`;
     const sv = await askServer(ask, log, merged);
     await fixStatus(ask, log, sv);
+    sv.hooks = await setupHooks(ask, log, sv);
     servers.push(sv);
   }
   while (/^y/i.test(await ask('\n  add another server? y/N', 'N'))) {
     const sv = await askServer(ask, log, { ...STANDARD, name: `server${servers.length + 1}` });
     await fixStatus(ask, log, sv);
+    sv.hooks = await setupHooks(ask, log, sv);
     servers.push(sv);
   }
   if (!servers.length) { log('no server set up'); return null; }
@@ -252,17 +324,60 @@ module.exports = {
   title: 'OpenVPN',
   description: 'OpenVPN servers: connected clients, traffic, which ports each client uses, joins and leaves',
   version: '1.0.0',
-  intervalMs: 10000,
+  intervalMs: 2000, // with OpenVPN writing its status every 2 s, joins and leaves show up within seconds
   defaults: { servers: [] },
   sections: { clients: 'VPN clients: who is connected, traffic, ports in use' },
   setup,
+  teardown,
   scan: () => scan().map(describe),
-  parseStatus, findServers,
+  parseStatus, findServers, withHook, withoutHook,
 
   create(api) {
     const prev = new Map();   // client key -> { rx, tx, t }
     let known = null;         // client keys from the last collect (null = first run)
     const events = [];
+    const eventsFile = api.settings.eventsFile || EVENTS;
+    const live = new Map();   // cn -> { cn, real, vip, since } from hook events (ahead of the status file)
+    const gone = new Map();   // cn -> time it left (hides it while the status file still lists it)
+    let hookSeen = false, offset = 0, watcher = null;
+
+    // instant events: OpenVPN's hook appends a line, inotify wakes us, the tab updates now
+    const readEvents = () => {
+      let buf;
+      try {
+        const st = fs.statSync(eventsFile);
+        if (st.size < offset) offset = 0; // truncated
+        if (st.size === offset) return;
+        const fd = fs.openSync(eventsFile, 'r');
+        buf = Buffer.alloc(Math.min(st.size - offset, 1 << 20));
+        fs.readSync(fd, buf, 0, buf.length, offset);
+        fs.closeSync(fd);
+        offset += buf.length;
+        if (offset > 256 * 1024 && offset === st.size) { fs.truncateSync(eventsFile, 0); offset = 0; }
+      } catch { return; }
+      let changed = false;
+      for (const line of buf.toString('utf8').split('\n')) {
+        const [t, type, cn, ip, port, vip, rx, tx, dur] = line.split('\t');
+        if (!cn || !/^client-(connect|disconnect)$/.test(type)) continue;
+        hookSeen = true; changed = true;
+        const time = Number(t) * 1000 || Date.now();
+        const real = ip ? `${ip}${port ? `:${port}` : ''}` : '';
+        if (type === 'client-connect') {
+          live.set(cn, { cn, real, vip: vip || '', since: time }); gone.delete(cn);
+          events.push({ time, type: 'join', cn, real, server: 'vpn', source: 'hook' });
+        } else {
+          live.delete(cn); gone.set(cn, time);
+          events.push({ time, type: 'leave', cn, real, server: 'vpn', source: 'hook', rx: Number(rx) || 0, tx: Number(tx) || 0, duration: Number(dur) || 0 });
+        }
+      }
+      while (events.length > MAX_EVENTS) events.shift();
+      if (changed) api.refresh();
+    };
+    try {
+      if (!fs.existsSync(eventsFile)) fs.writeFileSync(eventsFile, '', { mode: 0o644 }); // owned by the sht service; the hook appends
+      offset = fs.statSync(eventsFile).size;
+      watcher = fs.watch(eventsFile, () => readEvents());
+    } catch { /* no runtime dir (e.g. dev without the service): status file only */ }
 
     return {
       async collect() {
@@ -274,8 +389,16 @@ module.exports = {
           const parsed = text ? parseStatus(text) : { clients: [], updated: null };
           return { ...s, error, mtime: st ? st.mtimeMs : null, clients: parsed.clients };
         });
-        const clients = [];
+        let clients = [];
         for (const s of servers) for (const c of s.clients) clients.push({ ...c, server: s.name, key: `${s.name}|${c.cn}|${c.real}` });
+        // hook events are newer than the status file: drop clients that left, add ones that just joined
+        const statusTime = Math.max(0, ...servers.map((s) => s.mtime || 0));
+        clients = clients.filter((c) => !(gone.has(c.cn) && gone.get(c.cn) >= statusTime - 1000));
+        for (const [cn, t] of gone) if (t < statusTime - 5000) gone.delete(cn);
+        for (const l of live.values()) {
+          if (clients.some((c) => c.cn === l.cn)) { if (statusTime > l.since) live.delete(l.cn); continue; }
+          clients.push({ ...l, rx: 0, tx: 0, server: servers[0]?.name || 'vpn', key: `${servers[0]?.name || 'vpn'}|${l.cn}|${l.real}`, pending: true });
+        }
         const services = new Set((api.state()?.services?.ports || []).filter((p) => p.listening && p.proto === 'tcp').map((p) => p.port));
         const conns = connectionsByClient(new Set(clients.map((c) => c.vip).filter(Boolean)), services);
         for (const c of clients) {
@@ -288,13 +411,13 @@ module.exports = {
         }
         const keys = new Set(clients.map((c) => c.key));
         for (const k of prev.keys()) if (!keys.has(k)) prev.delete(k);
-        if (known) {
+        if (known && !hookSeen) { // without the hook, joins/leaves are worked out by comparing status files
           for (const c of clients) if (!known.has(c.key)) events.push({ time: now, type: 'join', cn: c.cn, real: c.real, server: c.server });
           for (const k of known) if (!keys.has(k)) { const [server, cn, real] = k.split('|'); events.push({ time: now, type: 'leave', cn, real, server }); }
           while (events.length > MAX_EVENTS) events.shift();
         }
         known = keys;
-        return { servers, clients, events: [...events], at: now };
+        return { servers, clients, events: [...events], at: now, instant: hookSeen || servers.some((s) => s.hooks) };
       },
 
       issues(data) {
@@ -312,6 +435,8 @@ module.exports = {
         if (!data.servers.length) out.push({ level: 'warn', area: 'OpenVPN', text: 'no OpenVPN server set up — run: sht plugin setup ovpn' });
         return out;
       },
+
+      stop() { try { watcher?.close(); } catch { /* ignore */ } },
 
       view(data) {
         const st = api.state();
@@ -375,9 +500,10 @@ module.exports = {
               })) },
             ] },
             { id: 'activity', title: 'Activity', blocks: [
+              { type: 'text', text: data.instant ? 'Instant: OpenVPN reports each join and leave as it happens.' : 'Joins and leaves are noticed when OpenVPN rewrites its status file. Run `sht plugin setup ovpn` for instant events.' },
               { type: 'list', empty: 'No joins or leaves since sht started.', items: [...data.events].reverse().map((e) => ({
                 time: e.time, status: e.type === 'join' ? 'ok' : 'off',
-                text: `${api.aliasOf(`ovpn:${e.cn}`) || e.cn} ${e.type === 'join' ? 'joined' : 'left'} ${e.server} from ${String(e.real).replace(/:\d+$/, '')}`,
+                text: `${api.aliasOf(`ovpn:${e.cn}`) || e.cn} ${e.type === 'join' ? 'joined' : 'left'}${e.real ? ` from ${String(e.real).replace(/:\d+$/, '')}` : ''}${e.type === 'leave' && e.duration ? ` after ${Math.round(e.duration / 60)} min (${fmtBytes(e.rx)} in, ${fmtBytes(e.tx)} out)` : ''}`,
               })) },
             ] },
           ],
@@ -386,6 +512,12 @@ module.exports = {
     };
   },
 };
+
+function fmtBytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
 
 function fmtRate(n) {
   const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
