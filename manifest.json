@@ -3,9 +3,21 @@
   "description": "Lightweight Linux server health tracker: CPU, memory, storage, mounts, temperatures, services and listening ports. CLI (sht) plus an optional daemon and web dashboard. Zero dependencies.",
   "channel": "stable",
   "homepage": "https://github.com/ReiyxKee/Server-Health-Tracker#readme",
-  "latest": "1.1.0",
-  "updated": "2026-11-20T11:28:27.844Z",
+  "latest": "1.2.0",
+  "updated": "2026-12-05T19:15:06.767Z",
   "versions": [
+    {
+      "version": "1.2.0",
+      "tag": "v1.2.0",
+      "channel": "stable",
+      "date": "2026-12-05T19:15:06.767Z",
+      "npm": "server-health-tracker@1.2.0",
+      "node": ">=18.15",
+      "url": "https://github.com/ReiyxKee/Server-Health-Tracker/releases/download/v1.2.0/server-health-tracker-1.2.0.tgz",
+      "sha256": "5f166e3355476f5276c4de221fd51deb0f7502438282893bb74ae8fb31a63f1a",
+      "size": 60142,
+      "changelog": "- - Fixed some noise warning"
+    },
     {
       "version": "1.1.0",
       "tag": "v1.1.0",
